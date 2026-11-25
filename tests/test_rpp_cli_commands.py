@@ -223,7 +223,7 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
 
             with redirect_stdout(output):
                 self.reg.command_list_registry(
-                    argparse.Namespace(plugins=True, json=False, library=None)
+                    argparse.Namespace(plugin_types=False, json=False, library=None)
                 )
 
             assert "rpp_control::WaterjetAllocator" in output.getvalue()
@@ -251,7 +251,7 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
             return_value=registry,
         ), redirect_stdout(output):
             self.reg.command_list_registry(
-                argparse.Namespace(plugins=False, json=False, library=None)
+                argparse.Namespace(plugin_types=True, json=False, library=None)
             )
 
         assert "rpp_common:" in output.getvalue()
@@ -281,12 +281,43 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
         ), redirect_stdout(output):
             self.reg.command_list_registry(
                 argparse.Namespace(
-                    plugins=False, json=False, library="rpp_control"
+                    plugin_types=True, json=False, library="rpp_control"
                 )
             )
 
         assert "rpp_control::MotionController2D" in output.getvalue()
         assert "rpp_common::Estimator2D" not in output.getvalue()
+
+    @pytest.mark.parametrize("type_option", [[], ["--type"]])
+    def test_registry_list_selects_plugins_by_default_and_types_with_flag(self, type_option):
+        parser = importlib.import_module("rpp_cli.cli").build_parser()
+        args = parser.parse_args([
+            "registry", "list", *type_option, "--json", "--library", "example"
+        ])
+        entries = {
+            "example::Selected": {"Library": "example"},
+            "other::Excluded": {"Library": "other"},
+        }
+        output = io.StringIO()
+
+        with mock.patch.object(
+            self.reg, "_list_registered_plugins", return_value=entries
+        ) as list_plugins, mock.patch.object(
+            self.reg.registry_api, "list_registered_plugin_types",
+            return_value={"PluginTypes": entries},
+        ) as list_types, redirect_stdout(output):
+            args.func(args)
+
+        expected_key = "PluginTypes" if type_option else "Plugins"
+        assert json.loads(output.getvalue()) == {
+            expected_key: {"example::Selected": {"Library": "example"}}
+        }
+        if type_option:
+            list_types.assert_called_once_with()
+            list_plugins.assert_not_called()
+        else:
+            list_plugins.assert_called_once_with()
+            list_types.assert_not_called()
 
 
 class TestLibraryCommands(BaseRegistratorTests):
@@ -540,6 +571,51 @@ class TestLibraryCommands(BaseRegistratorTests):
                      mock.call(str(second_source.resolve()), "example")]
 
 
+    @pytest.mark.parametrize(("shared_source", "type_names"), [
+        (True, ["ControlLaw"]),
+        (True, ["ControlLaw", "example::ActuationMapper"]),
+        (False, ["ControlLaw", "example::ActuationMapper"]),
+    ])
+    def test_library_type_refresh_registers_each_complete_schema_once(self, tmp_path, shared_source, type_names):
+        first_source = tmp_path / "control_law.capnp"
+        second_source = first_source if shared_source else tmp_path / "mapper.capnp"
+        first_source.write_text("@0xabcdefabcdefabcd;\n", encoding="utf-8")
+        if not shared_source:
+            second_source.write_text("@0xabcdefabcdefabce;\n", encoding="utf-8")
+
+        manager = mock.Mock()
+        manager.get_library_path.return_value = str(tmp_path)
+        manager.get_plugin_type_info_from_lib.side_effect = [
+            {"PluginTypeName": "example::ControlLaw", "SourceFile": str(first_source)},
+            {"PluginTypeName": "example::ActuationMapper", "SourceFile": second_source.name},
+        ]
+        control_type = {"PluginTypeName": "example::ControlLaw"}
+        mapper_type = {"PluginTypeName": "example::ActuationMapper"}
+        manager.register_plugin_type_from_source.side_effect = (
+            [[control_type, mapper_type]] if shared_source else [[control_type], [mapper_type]]
+        )
+        args = argparse.Namespace(library_args=[
+            "example", "refresh", *type_names, "--type"
+        ])
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            result = self.reg.command_library(args, library_manager=manager)
+
+        assert result == 0
+        assert manager.get_plugin_type_info_from_lib.call_args_list == [
+            mock.call(type_name, "example") for type_name in type_names
+        ]
+        expected_sources = [first_source] if shared_source else [first_source, second_source]
+        assert manager.register_plugin_type_from_source.call_args_list == [
+            mock.call(source.resolve(), "example", override=True)
+            for source in expected_sources
+        ]
+        manager.get_plugin_info_from_lib.assert_not_called()
+        manager.unregister_plugin_type.assert_not_called()
+        assert "Refreshed plugin type 'example::ControlLaw'" in output.getvalue()
+        assert "Refreshed plugin type 'example::ActuationMapper'" in output.getvalue()
+
     def test_library_named_refresh_calls_refresh_plugin_library(self):
         with self._temp_registry_home():
             manager = mock.Mock()
@@ -557,14 +633,13 @@ class TestLibraryCommands(BaseRegistratorTests):
             manager.get_library_path.return_value = None
             args = argparse.Namespace(library_args=["refresh", "missing_lib"])
 
-            out = io.StringIO()
-            with redirect_stdout(out):
+            with mock.patch.object(self.reg.logger, "error") as log_error:
                 result = self.reg.command_library(args, library_manager=manager)
 
             manager.get_library_path.assert_called_once_with("missing_lib")
             manager.refresh_plugin_library.assert_not_called()
             assert result == 1
-            assert "Library 'missing_lib' does not exist." in out.getvalue()
+            log_error.assert_called_once_with("Library '%s' does not exist.", "missing_lib")
 
     def test_library_info_calls_get_library_info(self):
         with self._temp_registry_home():

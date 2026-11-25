@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import logging
 from pathlib import Path
 import re
 import os
@@ -31,6 +32,7 @@ from rpp_plugin_registrator.supported_plugins_and_types import (
 
 from .testing import setup_tmp_rpp_with_test_plugins
 
+logger = logging.getLogger(__name__)
 
 def _make_description_payload(parsed, validation_result, is_plugin=False) -> Dict:
     payload = {
@@ -208,12 +210,12 @@ def command_registry_migrate(args, library_manager=None) -> int:
     return 0
 
 
-def command_library_refresh(args, library_manager=None) -> None:
+def command_library_refresh(args, library_manager=None) -> int:
     library = args.library
     manager = _get_library_manager(library_manager)
     library_path = manager.get_library_path(library)
     if library_path is None:
-        print(f"Library '{library}' does not exist.")
+        logger.error("Library '%s' does not exist.", library)
         return 1
 
     manager.refresh_plugin_library(library)
@@ -264,6 +266,19 @@ def command_library_register_plugin(args, library_manager=None) -> None:
     manager.register_plugin_from_source(str(source_path), args.library)
     print(f"Registered plugin file '{source_path}' into library '{args.library}'")
 
+
+def _registered_library_source(library_path: str | Path, source_file: str) -> Path:
+    library_path = Path(library_path).resolve()
+    source_path = (library_path / source_file).resolve()
+    if not source_path.is_relative_to(library_path):
+        raise ValueError(
+            f"Source file is outside library '{library_path.name}': {source_path}"
+        )
+    if not source_path.is_file():
+        raise ValueError(f"Source file does not exist: {source_path}")
+    return source_path
+
+
 def command_library_refresh_plugin(args, library_manager=None) -> int:
     manager = _get_library_manager(library_manager)
     library_path_text = manager.get_library_path(args.library)
@@ -279,19 +294,44 @@ def command_library_refresh_plugin(args, library_manager=None) -> int:
             f"Plugin '{args.plugin_name}' in library '{args.library}' has incomplete source metadata."
         )
 
-    library_path = Path(library_path_text).resolve()
-    source_path = (library_path / source_file).resolve()
-    if not source_path.is_relative_to(library_path):
-        raise ValueError(
-            f"Plugin '{plugin_name}' source file is outside library '{args.library}': "
-            f"{source_path}"
-        )
-    if not source_path.is_file():
-        raise ValueError(f"Plugin source file does not exist: {source_path}")
+    source_path = _registered_library_source(library_path_text, source_file)
 
     manager.unregister_plugin(plugin_name, args.library, remove_from_json=False)
     manager.register_plugin_from_source(str(source_path), args.library)
     print(f"Refreshed plugin '{plugin_name}' in library '{args.library}'")
+    return 0
+
+
+def command_library_refresh_plugin_types(args, library_manager=None) -> int:
+    manager = _get_library_manager(library_manager)
+    library_path = manager.get_library_path(args.library)
+    if library_path is None:
+        print(f"Library '{args.library}' does not exist.")
+        return 1
+
+    source_paths = []
+    for plugin_type_name in args.plugin_type_names:
+        plugin_type = manager.get_plugin_type_info_from_lib(plugin_type_name, args.library)
+        source_file = plugin_type.get("SourceFile")
+        if not plugin_type.get("PluginTypeName") or not source_file:
+            raise ValueError(
+                f"Plugin type '{plugin_type_name}' in library '{args.library}' "
+                "has incomplete source metadata."
+            )
+        source_path = _registered_library_source(library_path, source_file)
+        if source_path not in source_paths:
+            source_paths.append(source_path)
+
+    # Schemas own their shared structs and interfaces. Refresh each complete file once.
+    for source_path in source_paths:
+        registered_types = manager.register_plugin_type_from_source(
+            source_path, args.library, override=True
+        )
+        for plugin_type in registered_types:
+            print(
+                f"Refreshed plugin type '{plugin_type['PluginTypeName']}' "
+                f"in library '{args.library}'"
+            )
     return 0
 
 
@@ -485,12 +525,17 @@ def command_library(args, library_manager=None) -> None:
         )
 
     if action == "refresh":
-        if not action_tokens or is_plugin_type or override:
+        if not action_tokens or override:
             print(
-                "Usage: rpp library <library> refresh <plugin-name> "
-                "[<plugin-name> ...]"
+                "Usage: rpp library <library> refresh <name> "
+                "[<name> ...] [--type]"
             )
             return 1
+        if is_plugin_type:
+            return command_library_refresh_plugin_types(
+                argparse.Namespace(library=library, plugin_type_names=action_tokens),
+                library_manager=library_manager,
+            )
         for plugin_name in action_tokens:
             result = command_library_refresh_plugin(
                 argparse.Namespace(library=library, plugin_name=plugin_name),
@@ -1304,47 +1349,48 @@ def _list_registered_plugins() -> Dict[str, Any]:
 
 
 def command_list_registry(args) -> None:
-    if args.plugins:
-        registry = {"Plugins": _list_registered_plugins()}
-        plugins = registry["Plugins"]
-    else:
+    registry_key = "PluginTypes" if args.plugin_types else "Plugins"
+    if args.plugin_types:
         registry = registry_api.list_registered_plugin_types()
-        plugins = registry.get("PluginTypes", {})
+    else:
+        registry = {"Plugins": _list_registered_plugins()}
+    entries = registry.get(registry_key, {})
 
     library = args.library
     if library:
-        plugins = {
-            plugin_name: data
-            for plugin_name, data in plugins.items()
+        entries = {
+            entry_name: data
+            for entry_name, data in entries.items()
             if data.get("Library") == library
-            or plugin_name.partition("::")[0] == library
+            or entry_name.partition("::")[0] == library
         }
         registry = dict(registry)
-        registry["Plugins" if args.plugins else "PluginTypes"] = plugins
+        registry[registry_key] = entries
 
     if args.json:
         print(json.dumps(registry, indent=2, sort_keys=False))
         return
 
-    print(f"Total plugins: {len(plugins)}")
+    entry_label = "plugin types" if args.plugin_types else "plugins"
+    print(f"Total {entry_label}: {len(entries)}")
     if library:
         print(f"\n{library}:")
-        entries_by_library = {library: plugins}
+        entries_by_library = {library: entries}
     else:
         entries_by_library = {}
-        for plugin_name, data in plugins.items():
+        for entry_name, data in entries.items():
             entry_library = data.get(
-                "Library", plugin_name.partition("::")[0] or "unknown")
-            entries_by_library.setdefault(entry_library, {})[plugin_name] = data
+                "Library", entry_name.partition("::")[0] or "unknown")
+            entries_by_library.setdefault(entry_library, {})[entry_name] = data
 
     for entry_library in sorted(entries_by_library):
         if not library:
             print(f"\n{entry_library}:")
-        for plugin_name in sorted(entries_by_library[entry_library]):
-            data = entries_by_library[entry_library][plugin_name]
+        for entry_name in sorted(entries_by_library[entry_library]):
+            data = entries_by_library[entry_library][entry_name]
             source_language = data.get("SourceLanguage", "?")
             name = data.get("Name", "?")
-            print(f"- {plugin_name} [{source_language}] {name}")
+            print(f"- {entry_name} [{source_language}] {name}")
 
 
 def command_registry_info(args) -> None:
@@ -1517,6 +1563,11 @@ _rpp_completion() {
             return 0
         fi
         case "${COMP_WORDS[2]}" in
+            list)
+                COMPREPLY=( $(compgen -W "--type --library --json --registry" -- "$cur") )
+                _rpp_gate_compreply "$cur"
+                return 0
+                ;;
             migrate)
                 COMPREPLY=( $(compgen -W "--dry-run --no-restore" -- "$cur") )
                 _rpp_gate_compreply "$cur"

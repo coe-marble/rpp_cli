@@ -54,7 +54,7 @@ class TestRppCliCommand:
 
         assert result.value.code == 0
         assert "refresh <library-name>" in output.getvalue()
-        assert "<library> refresh <plugin-name> [<plugin-name> ...]" in output.getvalue()
+        assert "<library> refresh <name> [<name> ...] [--type]" in output.getvalue()
 
     def test_registry_list_command_exists(self):
         parser = self.cli.build_parser()

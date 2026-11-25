@@ -9,6 +9,40 @@ import pytest
 from rpp_cli import cli, commands
 
 
+@pytest.mark.parametrize("terminal, no_color, term, colored", [
+    (True, False, "xterm-256color", True),
+    (False, False, "xterm-256color", False),
+    (True, True, "xterm-256color", False),
+    (True, False, "dumb", False),
+])
+def test_library_refresh_failure_is_logged_without_a_traceback(
+        monkeypatch, capsys, terminal, no_color, term, colored):
+    message = (
+        "Cannot refresh library 'rpp_control' until its dependencies are "
+        "registered with rpp-plugin-registrator 0.2.2: rpp_common"
+    )
+    manager = Mock()
+    manager.get_library_path.return_value = "/libraries/rpp_control"
+    manager.refresh_plugin_library.side_effect = ValueError(message)
+    monkeypatch.setattr(commands, "LibraryManager", Mock(return_value=manager))
+    monkeypatch.setattr(sys, "argv", ["rpp", "library", "refresh", "rpp_control"])
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
+    monkeypatch.setenv("TERM", term)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+
+    assert cli.main() == 1
+
+    output = capsys.readouterr()
+    expected = f"ERROR: {message}"
+    if colored:
+        expected = f"\033[31m{expected}\033[0m"
+    assert output.err == expected + "\n"
+    assert "Library refresh completed" not in output.out
+    manager.refresh_plugin_library.assert_called_once_with("rpp_control")
+
+
 @pytest.mark.parametrize("arguments", [
     ["library", "create"],
     ["library", "register", "one", "two"],
@@ -106,6 +140,25 @@ def test_plugin_refresh_checks_source_before_unregistering(tmp_path, source):
 
     manager.unregister_plugin.assert_not_called()
     manager.register_plugin_from_source.assert_not_called()
+
+
+@pytest.mark.parametrize("source", [None, "missing.capnp", "../external.capnp"])
+def test_plugin_type_refresh_checks_source_before_registering(tmp_path, source):
+    library = tmp_path / "library"
+    library.mkdir()
+    (tmp_path / "external.capnp").write_text("@0xabcdefabcdefabcd;\n", encoding="utf-8")
+    manager = Mock()
+    manager.get_library_path.return_value = str(library)
+    manager.get_plugin_type_info_from_lib.return_value = {
+        "PluginTypeName": "Demo::Controller", "SourceFile": source,
+    }
+    args = SimpleNamespace(library_args=["Demo", "refresh", "Controller", "--type"])
+
+    with pytest.raises(ValueError, match="incomplete source metadata|does not exist|outside library"):
+        commands.command_library(args, library_manager=manager)
+
+    manager.unregister_plugin_type.assert_not_called()
+    manager.register_plugin_type_from_source.assert_not_called()
 
 
 def test_invalid_parameter_name_does_not_save_parameters(tmp_path, monkeypatch):

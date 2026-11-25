@@ -8,6 +8,7 @@ from pathlib import Path
 
 from rpp_plugin_registrator import registry_config as rp
 
+from .logging_helpers import configure_logging
 from .commands import (
     command_completion,
     command_library,
@@ -544,8 +545,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     registry_list_parser.add_argument("--json",
         action="store_true", help="output registry as JSON")
-    registry_list_parser.add_argument("--plugins",
-        action="store_true", help="list plugins instead of plugin types")
+    registry_list_parser.add_argument("--type", dest="plugin_types",
+        action="store_true", help="list plugin types instead of plugins")
     registry_list_parser.add_argument(
         "--library",
         help="filter entries to a single plugin library",
@@ -614,7 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 Plugin commands:
   <library> register <source> [--type] [--override]
-  <library> refresh <plugin-name> [<plugin-name> ...]
+  <library> refresh <name> [<name> ...] [--type]
   <library> unregister <name> [--type]
   <library> list [--type]
   <library> info <name> [--type]""",
@@ -676,8 +677,16 @@ def configure_rpp_home(rpp_home: str | None) -> None:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    configure_rpp_home(args.rpp_home)
-    result = args.func(args)
+    logger = configure_logging()
+    try:
+        configure_rpp_home(args.rpp_home)
+        result = args.func(args)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        # Commands raise to stop their operation; the CLI reports a concise failure.
+        logger.error("%s", error)
+        return 1
     if isinstance(result, int):
         return result
     return 0
