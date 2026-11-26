@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
-import logging
 from pathlib import Path
 import re
 import os
@@ -21,7 +20,8 @@ from rpp_plugin_registrator.plugin_validators import validate_plugin, validate_p
 from rpp_plugin_registrator.library_manager import LibraryManager
 import rpp_plugin_registrator.plugin_type_registrator as registry_api
 import rpp_plugin_registrator.registry_config as rp
-from rpp_plugin_registrator.plugin_descriptors.core import PluginTypeInfo, PluginInfo, plugin_id_from_name
+from rpp_common.logger import RppLogger
+from rpp_plugin_registrator.plugin_descriptors.core import PluginTypeInfo, PluginInfo
 from rpp_orchestrator.script_catalog import ScriptCatalog
 from rpp_orchestrator.script_handle import language_spec
 from rpp_orchestrator.workspace import Workspace, create_workspace, open_workspace
@@ -32,7 +32,7 @@ from rpp_plugin_registrator.supported_plugins_and_types import (
 
 from .testing import setup_tmp_rpp_with_test_plugins
 
-logger = logging.getLogger(__name__)
+logger = RppLogger(__name__, use_native=True)
 
 def _make_description_payload(parsed, validation_result, is_plugin=False) -> Dict:
     payload = {
@@ -46,16 +46,18 @@ def _make_description_payload(parsed, validation_result, is_plugin=False) -> Dic
     }
     if is_plugin and validation_result.is_valid:
         payload["PluginType"] = validation_result.validation_data.plugin_type
-    else:
-        pass
+    if parsed.get("Id") is not None:
+        payload["Id"] = parsed["Id"]
     return payload
 
-def _describe_source(source_path: Path) -> Dict:
+def _describe_source(source_path: Path, *, language=None, plugin_id=None) -> list[dict]:
     plugin_type_extensions = get_supported_plugin_type_extensions()
     source_ext = source_path.suffix.lower()
     descriptions = []
     if source_ext in plugin_type_extensions:
-        parsed = parse_plugin_type_file(source_path)
+        if language is not None:
+            raise ValueError("--language applies to plugin implementations, not Cap'n Proto plugin types")
+        parsed = parse_plugin_type_file(source_path, plugin_id_override=plugin_id)
         if not parsed.is_valid or not parsed.data.plugins:
             return descriptions
         for p in parsed.data.plugins:
@@ -64,16 +66,30 @@ def _describe_source(source_path: Path) -> Dict:
                 info=build_plugin_type_info_payload(p, iface_desc, source_path),
                 register_data=None
             )
+            if plugin_id is not None:
+                desc.info["Id"] = plugin_id
             validation_result = validate_plugin_type(desc)
             descriptions.append(_make_description_payload(desc.info, validation_result, is_plugin=False))
         return descriptions
     plugin_extensions = get_supported_plugin_extensions()
-    if source_ext in plugin_extensions:
-        parsed = parse_plugin_file(source_path)
+    if source_ext in plugin_extensions or language is not None:
+        if language == "python":
+            from rpp_plugin_registrator.plugin_descriptors.python import parse_python_plugin
+            parsed = parse_python_plugin(source_path, plugin_id)
+        elif language == "cpp":
+            from rpp_plugin_registrator.plugin_descriptors.cpp import parse_cpp_plugin
+            parsed = parse_cpp_plugin(source_path, plugin_id)
+        elif language is None:
+            parsed = parse_plugin_file(source_path, plugin_id_override=plugin_id)
+        else:
+            raise ValueError(f"Unsupported source language: {language}")
         if not parsed.is_valid or not parsed.data.plugins:
             return descriptions
         plugin_types = registry_api.get_plugin_types()
         for p in parsed.data.plugins:
+            p = dict(p)
+            if plugin_id is not None:
+                p["Id"] = plugin_id
             desc = PluginInfo(
                 info=p,
                 register_data=None
@@ -88,9 +104,14 @@ def _get_library_manager(library_manager=None) -> LibraryManager:
     return library_manager if library_manager is not None else LibraryManager()
 
 def command_describe(args) -> None:
-    lm = _get_library_manager()
+    # Expose existing generated Python interfaces without initializing a home
+    # or creating folders, as LibraryManager's normal startup would do.
+    interfaces = rp.get_app_interfaces_path() / "python"
+    if interfaces.is_dir() and str(interfaces) not in sys.path:
+        sys.path.insert(0, str(interfaces))
     source_path = Path(args.source).resolve()
-    description = _describe_source(source_path)
+    description = _describe_source(source_path, language=getattr(args, "language", None),
+                                   plugin_id=getattr(args, "plugin_id", None))
     print(json.dumps(description, indent=2, sort_keys=False))
 
 
@@ -103,7 +124,8 @@ def command_library_register(args, library_manager=None) -> int:
             return 1
 
         link_register = bool(getattr(args, "link", False))
-        registered_path = manager.register_plugin_library(str(lib_path), link_register=link_register)
+        options = {key: getattr(args, key) for key in ("jobs", "build_type") if getattr(args, key, None) is not None}
+        registered_path = manager.register_plugin_library(str(lib_path), link_register=link_register, **options)
         if link_register:
             print(f"Linked library: {registered_path}")
         else:
@@ -218,10 +240,9 @@ def command_library_refresh(args, library_manager=None) -> int:
         logger.error("Library '%s' does not exist.", library)
         return 1
 
-    manager.refresh_plugin_library(library)
-    print(f"Refreshing library '{library}'...")
-    print(f"Library: {library}")
-    print("Library refresh completed.")
+    options = {key: getattr(args, key) for key in ("jobs", "build_type") if getattr(args, key, None) is not None}
+    manager.refresh_plugin_library(library, **options)
+    logger.info("Library refresh completed.")
     return 0
 
 
@@ -406,231 +427,66 @@ def command_library_info_plugin_type(args, library_manager=None) -> None:
     print(json.dumps(plugin_type, indent=2, sort_keys=False))
 
 
-def command_library(args, library_manager=None) -> None:
+def _parse_library_build_options(tokens, *, register):
+    from .parsers import build_library_parser
+    parsed = build_library_parser().parse_args(["register" if register else "refresh", *tokens])
+    parsed.target = parsed.lib_path if register else parsed.library
+    return parsed
+
+
+def command_library(args, library_manager=None):
+    from .parsers import build_library_parser
     tokens = args.library_args or []
-    if not tokens:
-        print(
-            "Error: No library command provided. Expected one of: "
-            "register, create, unregister, refresh, info, list, or <lib_name>\n\n"
-            "Usage: rpp library register <lib_path> | rpp library create <lib_name> [--path <directory>] | "
-            "rpp library unregister <lib_name> | "
-            "rpp library refresh <lib_name> | rpp library info <lib_name> | rpp library list | "
-            "rpp library <lib_name> <register|refresh|unregister|list|info> [--type]"
-        )
+    parser = build_library_parser()
+    actions = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    try:
+        scoped = bool(tokens and tokens[0] not in actions.choices and not tokens[0].startswith("-"))
+        options = build_library_parser(scoped=True).parse_args(tokens[1:]) if scoped else parser.parse_args(tokens)
+    except ValueError as error:
+        print(f"Error: {error}")
         return 1
-
-    if tokens[0] == "register":
-        link_register = False
-        register_tokens = tokens[1:]
-        if "--link" in register_tokens:
-            link_register = True
-            register_tokens = [token for token in register_tokens if token != "--link"]
-
-        if len(register_tokens) != 1:
-            print(
-                "Error: Invalid number of arguments for 'register' command. Expected one argument."
-                + " Usage: rpp library register <lib_path> [--link]")
-            return 1
-        return command_library_register(
-            argparse.Namespace(lib_path=register_tokens[0], link=link_register),
-            library_manager=library_manager,
-        )
-
-    if tokens[0] == "create":
-        create_tokens = tokens[1:]
-        if len(create_tokens) == 1:
-            library_path = None
-        elif len(create_tokens) == 3 and create_tokens[1] == "--path":
-            library_path = create_tokens[2]
-        else:
-            print(
-                "Usage: rpp library create <lib_name> [--path <directory>]"
-            )
-            return 1
-        return command_library_create(
-            argparse.Namespace(lib_name=create_tokens[0], path=library_path),
-            library_manager=library_manager,
-        )
-
-
-    if tokens[0] == "unregister":
-        if len(tokens) != 2:
-            print("Error: Invalid number of arguments for 'unregister' command. Expected one argument."
-                + " Usage: rpp library unregister <lib_name>")
-            return 1
-        return command_library_unregister(argparse.Namespace(lib_name=tokens[1]), library_manager=library_manager)
-
-    if tokens[0] == "refresh":
-        if len(tokens) != 2:
-            print("Error: Invalid number of arguments for 'refresh' command. Expected one argument."
-                + " Usage: rpp library refresh <lib_name>")
-            return 1
-        return command_library_refresh(argparse.Namespace(library=tokens[1]), library_manager=library_manager)
-
-    if tokens[0] == "info":
-        if len(tokens) != 2:
-            print("Error: Invalid number of arguments for 'info' command. Expected one argument."
-                + " Usage: rpp library info <lib_name>")
-            return 1
-
-        return command_library_info(argparse.Namespace(library=tokens[1]), library_manager=library_manager)
-
-    if tokens[0] == "list":
-        if len(tokens) != 1:
-            print("Error: Invalid number of arguments for 'list' command. Expected no arguments."
-                + " Usage: rpp library list")
-            return 1
-        return command_library_list(argparse.Namespace(), library_manager=library_manager)
-
-    if len(tokens) < 2:
-        print(
-            "Error: No action provided for library. Expected one of: register, "
-            "refresh, unregister, list, or info."
-        )
-        return 1
-
-    library = tokens[0]
-    action = tokens[1]
-    action_tokens = tokens[2:]
-    is_plugin_type = "--type" in action_tokens
-    override = "--override" in action_tokens
-    action_tokens = [
-        token for token in action_tokens
-        if token not in {"--type", "--override"}
-    ]
-
+    if not scoped:
+        handler = {
+            "create": command_library_create,
+            "register": command_library_register,
+            "refresh": command_library_refresh,
+            "unregister": command_library_unregister,
+            "info": command_library_info,
+            "list": command_library_list,
+        }[options.library_action]
+        return handler(options, library_manager=library_manager)
+    options.library = tokens[0]
+    action = options.library_action
     if action == "register":
-        if len(action_tokens) != 1:
-            print(
-                "Usage: rpp library <library> register <source> "
-                "[--type] [--override]"
-            )
-            return 1
-        if is_plugin_type:
-            return command_library_register_plugin_type(
-                argparse.Namespace(
-                    library=library,
-                    file_name=action_tokens[0],
-                    override=override,
-                ),
-                library_manager=library_manager,
-            )
-        return command_library_register_plugin(
-            argparse.Namespace(
-                library=library,
-                file_name=action_tokens[0],
-                override=override,
-            ),
-            library_manager=library_manager,
-        )
-
-    if action == "refresh":
-        if not action_tokens or override:
-            print(
-                "Usage: rpp library <library> refresh <name> "
-                "[<name> ...] [--type]"
-            )
-            return 1
-        if is_plugin_type:
-            return command_library_refresh_plugin_types(
-                argparse.Namespace(library=library, plugin_type_names=action_tokens),
-                library_manager=library_manager,
-            )
-        for plugin_name in action_tokens:
+        handler = command_library_register_plugin_type if options.plugin_types else command_library_register_plugin
+    elif action == "list":
+        handler = command_library_list_plugin_types if options.plugin_types else command_library_list_plugins
+    elif action == "refresh":
+        if options.plugin_types:
+            options.plugin_type_names = options.plugin_name
+            return command_library_refresh_plugin_types(options, library_manager=library_manager)
+        for name in options.plugin_name:
             result = command_library_refresh_plugin(
-                argparse.Namespace(library=library, plugin_name=plugin_name),
-                library_manager=library_manager,
-            )
+                argparse.Namespace(library=options.library, plugin_name=name), library_manager=library_manager)
             if result != 0:
                 return result
         return 0
-
-    if action == "unregister":
-        if len(action_tokens) != 1 or override:
-            print(
-                "Usage: rpp library <library> unregister <name> [--type]"
-            )
-            return 1
-        if is_plugin_type:
-            return command_library_unregister_plugin_type(
-                argparse.Namespace(
-                    library=library,
-                    plugin_type_name=action_tokens[0],
-                ),
-                library_manager=library_manager,
-            )
-        return command_library_unregister_plugin(
-            argparse.Namespace(library=library, plugin_name=action_tokens[0]),
-            library_manager=library_manager,
-        )
-
-    if action == "list":
-        if action_tokens or override:
-            print("Usage: rpp library <library> list [--type]")
-            return 1
-        if is_plugin_type:
-            return command_library_list_plugin_types(
-                argparse.Namespace(library=library),
-                library_manager=library_manager,
-            )
-        return command_library_list_plugins(
-            argparse.Namespace(library=library),
-            library_manager=library_manager,
-        )
-
-    if action == "info":
-        if len(action_tokens) != 1 or override:
-            print("Usage: rpp library <library> info <name> [--type]")
-            return 1
-        if is_plugin_type:
-            return command_library_info_plugin_type(
-                argparse.Namespace(
-                    library=library,
-                    plugin_type_name=action_tokens[0],
-                ),
-                library_manager=library_manager,
-            )
-        return command_library_info_plugin(
-            argparse.Namespace(library=library, plugin_name=action_tokens[0]),
-            library_manager=library_manager,
-        )
-
-    print(
-        "Unknown library action. Expected one of: register, refresh, unregister, "
-        "list, or info. Use 'rpp library <library> <action> --type' for plugin types."
-    )
-    return 1
-
-def command_test(args) -> None:
-    tokens = args.test_args or []
-    if not tokens:
-        raise ValueError(
-            "Usage: rpp test <test_name> [<test_args> or rpp test <command> <command_args>]"
-        )
-
-
-    if tokens[0] == "setup_tmp_rpp_with_test_plugins":
-        test_args = tokens[1:] if len(tokens) > 1 else []
-        override = "--override" in test_args
-        test_args = [arg for arg in test_args if arg != "--override"]
-        if len(test_args) >= 1:
-            out_dir = Path(test_args[0]).expanduser().resolve()
-            handle = setup_tmp_rpp_with_test_plugins(out_dir, override=override)
+    else:
+        options.plugin_type_name = options.plugin_name
+        if action == "unregister":
+            handler = command_library_unregister_plugin_type if options.plugin_types else command_library_unregister_plugin
         else:
-            handle = setup_tmp_rpp_with_test_plugins(override=override)
-        json_payload = {
-            "home": str(handle.home),
-            "test_lib": handle.test_lib,
-            "out_dir": str(handle.out_dir),
-            "plugins": handle.plugins
-        }
-        print(json.dumps(json_payload, indent=2, sort_keys=False))
-        return
+            handler = command_library_info_plugin_type if options.plugin_types else command_library_info_plugin
+    return handler(options, library_manager=library_manager)
 
-    raise ValueError(
-        "Unknown test action. Expected one of: setup_tmp_rpp_with_test_plugins. "
-        "Supported forms: rpp test setup_tmp_rpp_with_test_plugins."
-    )
+
+def command_test(args):
+    from .parsers import build_test_parser
+    options = build_test_parser().parse_args(args.test_args or [])
+    out_dir = Path(options.out_dir).expanduser().resolve() if options.out_dir else None
+    handle = setup_tmp_rpp_with_test_plugins(out_dir, override=options.override)
+    print(json.dumps({"home": str(handle.home), "test_lib": handle.test_lib,
+                     "out_dir": str(handle.out_dir), "plugins": handle.plugins}, indent=2, sort_keys=False))
 
 
 def command_init_home(args) -> None:
@@ -1350,7 +1206,11 @@ def _list_registered_plugins() -> Dict[str, Any]:
 
 def command_list_registry(args) -> None:
     registry_key = "PluginTypes" if args.plugin_types else "Plugins"
-    if args.plugin_types:
+    if getattr(args, "registry", None):
+        from .completion_metadata import registry_file
+        supplied = registry_file(Path(args.registry).expanduser().resolve())
+        registry = {registry_key: supplied[registry_key]}
+    elif args.plugin_types:
         registry = registry_api.list_registered_plugin_types()
     else:
         registry = {"Plugins": _list_registered_plugins()}
@@ -1394,14 +1254,25 @@ def command_list_registry(args) -> None:
 
 
 def command_registry_info(args) -> None:
-    path = rp.get_app_registry_plugin_type_json_path(args.tag)
-
-    if not path.exists():
-        print(f"No registry info found for tag '{args.tag}' at path: {path}")
+    from .completion_metadata import Metadata
+    metadata = Metadata(rp.RPP_HOME)
+    registry = getattr(args, "registry", None)
+    if registry:
+        from .completion_metadata import registry_file
+        registry_file(metadata.path(registry))  # Diagnose malformed/missing files for execution.
+    matches = []
+    for kind in ("Plugins", "PluginTypes"):
+        for name, entry in metadata.entries(kind, registry).items():
+            if args.tag in (name, entry.get("Id"), name.rpartition("::")[2]):
+                matches.append((kind, name, entry))
+    if not matches:
+        print(f"No registry info found for tag '{args.tag}'")
         return
-    description_payload = registry_api.load_json(
-        rp.get_app_registry_plugin_type_json_path(args.tag))
-    print(json.dumps(description_payload, indent=2, sort_keys=False))
+    if len(matches) > 1:
+        options = ", ".join(f"{name} ({kind})" for kind, name, _ in matches)
+        raise ValueError(f"Registry tag '{args.tag}' is ambiguous: {options}. "
+                         "Use a qualified name, or 'rpp library LIBRARY info NAME [--type]' to select its kind.")
+    print(json.dumps(matches[0][2], indent=2, sort_keys=False))
 
 
 def command_compile(args) -> int:
@@ -1481,209 +1352,12 @@ def _cpp_try_extract_plugin_type_name_and_class_name_from_source(source_path: Pa
     return False, None, None
 
 
-def _render_bash_completion() -> str:
-    return r'''# Show full completion list only when second Tab is pressed within 1 second
-# on the same command line/position.
-__rpp_last_complete_ms=0
-__rpp_last_complete_key=""
-__rpp_allow_list=0
-
-_rpp_now_ms() {
-    if [[ -n "${EPOCHREALTIME:-}" ]]; then
-        # EPOCHREALTIME format: seconds.microseconds
-        local sec="${EPOCHREALTIME%%.*}"
-        local usec="${EPOCHREALTIME#*.}"
-        usec="${usec%%[^0-9]*}"
-        printf '%d\n' "$((10#$sec * 1000 + 10#${usec:0:3}))"
-    else
-        printf '%d\n' "$(( $(date +%s) * 1000 ))"
-    fi
-}
-
-_rpp_tab_list_gate() {
-    local now_ms key delta
-    now_ms="$(_rpp_now_ms)"
-    key="${COMP_LINE}:${COMP_POINT}"
-    delta=$(( now_ms - __rpp_last_complete_ms ))
-
-    if [[ "$key" == "$__rpp_last_complete_key" ]] && (( delta >= 0 && delta <= 1000 )); then
-        __rpp_allow_list=1
-    else
-        __rpp_allow_list=0
-    fi
-
-    __rpp_last_complete_ms="$now_ms"
-    __rpp_last_complete_key="$key"
-}
-
-_rpp_gate_compreply() {
-    local cur_word="$1"
-    local n i prefix
-
-    n=${#COMPREPLY[@]}
-    if (( __rpp_allow_list == 1 || n <= 1 )); then
-        return 0
-    fi
-
-    prefix="${COMPREPLY[0]}"
-    for ((i = 1; i < n; i++)); do
-        while [[ -n "$prefix" && "${COMPREPLY[i]}" != "$prefix"* ]]; do
-            prefix="${prefix%?}"
-        done
-    done
-
-    if [[ -n "$prefix" && "$prefix" != "$cur_word" ]]; then
-        COMPREPLY=("$prefix")
-    else
-        COMPREPLY=()
-    fi
-}
-
-_rpp_completion() {
-    local cur prev cword
-    COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cword=${COMP_CWORD}
-
-    _rpp_tab_list_gate
-
-    # Top-level commands.
-    if [[ ${cword} -eq 1 ]]; then
-        COMPREPLY=( $(compgen -W "init-home pm registry library" -- "$cur") )
-        _rpp_gate_compreply "$cur"
-        return 0
-    fi
-
-    # Registry command completion.
-    if [[ "${COMP_WORDS[1]}" == "registry" ]]; then
-        if [[ ${cword} -eq 2 ]]; then
-            COMPREPLY=( $(compgen -W "describe list info generate-interface scaffold migrate" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-        case "${COMP_WORDS[2]}" in
-            list)
-                COMPREPLY=( $(compgen -W "--type --library --json --registry" -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-            migrate)
-                COMPREPLY=( $(compgen -W "--dry-run --no-restore" -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-            describe)
-                COMPREPLY=( $(compgen -f -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-            info)
-                COMPREPLY=( $(compgen -f -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-            generate-interface)
-                COMPREPLY=( $(compgen -f -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-            scaffold)
-                if [[ "$prev" == "--language" ]]; then
-                    COMPREPLY=( $(compgen -W "cpp python" -- "$cur") )
-                    _rpp_gate_compreply "$cur"
-                    return 0
-                fi
-                COMPREPLY=( $(compgen -f -- "$cur") )
-                _rpp_gate_compreply "$cur"
-                return 0
-                ;;
-        esac
-    fi
-
-    # Library command completion supporting:
-    # rpp library register <lib_path>
-    # rpp library unregister <lib_name>
-    # rpp library refresh <lib_name>
-    # rpp library info <lib_name>
-    # rpp library list
-    # rpp library <lib_name> register <file_name>
-    # rpp library <lib_name> refresh
-    # rpp library <lib_name> info
-    if [[ "${COMP_WORDS[1]}" == "library" ]]; then
-        local libs
-        if [[ -d "$HOME/.rpp/libraries" ]]; then
-            libs=$(ls -1 "$HOME/.rpp/libraries" 2>/dev/null | sed 's/\.json$//' | sort -u)
-        else
-            libs=""
-        fi
-
-        if [[ ${cword} -eq 2 ]]; then
-            COMPREPLY=( $(compgen -W "register unregister refresh info list ${libs}" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        # rpp library list
-        if [[ "${COMP_WORDS[2]}" == "list" ]]; then
-            COMPREPLY=()
-            return 0
-        fi
-
-        # rpp library register <lib_path>
-        if [[ "${COMP_WORDS[2]}" == "register" ]]; then
-            if [[ "$prev" == "register" || "$prev" == "--link" ]]; then
-                COMPREPLY=( $(compgen -d -- "$cur") )
-            else
-                COMPREPLY=( $(compgen -W "--link" -- "$cur") )
-            fi
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        # rpp library unregister <lib_name>
-        if [[ "${COMP_WORDS[2]}" == "unregister" ]]; then
-            COMPREPLY=( $(compgen -W "${libs}" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        # rpp library refresh <lib_name>
-        if [[ "${COMP_WORDS[2]}" == "refresh" ]]; then
-            COMPREPLY=( $(compgen -W "${libs}" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        # rpp library info <lib_name>
-        if [[ "${COMP_WORDS[2]}" == "info" ]]; then
-            COMPREPLY=( $(compgen -W "${libs}" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        # rpp library <lib_name> register <file_name>
-        # rpp library <lib_name> refresh
-        if [[ ${cword} -eq 3 ]]; then
-            COMPREPLY=( $(compgen -W "register refresh info" -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-
-        if [[ "${COMP_WORDS[3]}" == "register" ]]; then
-            COMPREPLY=( $(compgen -f -- "$cur") )
-            _rpp_gate_compreply "$cur"
-            return 0
-        fi
-    fi
-}
-
-complete -F _rpp_completion rpp
-'''
+def _render_bash_completion():
+    from .shell_completion import render_bash_completion
+    return render_bash_completion()
 
 
-def command_completion(args) -> None:
-    shell = (args.shell or "bash").lower()
-    if shell != "bash":
+def command_completion(args):
+    if (args.shell or "bash").lower() != "bash":
         raise ValueError("Only bash completion is currently supported.")
     print(_render_bash_completion(), end="")

@@ -231,9 +231,9 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
     def test_registry_list_groups_unfiltered_entries_by_library(self):
         registry = {
             "PluginTypes": {
-                "rpp_common::Estimator2D": {
-                    "Library": "rpp_common",
-                    "Name": "Estimator2D",
+                "rpp_testing::DisturbanceGenerator2D": {
+                    "Library": "rpp_testing",
+                    "Name": "DisturbanceGenerator2D",
                     "SourceLanguage": "capnp",
                 },
                 "rpp_control::MotionController2D": {
@@ -254,15 +254,15 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
                 argparse.Namespace(plugin_types=True, json=False, library=None)
             )
 
-        assert "rpp_common:" in output.getvalue()
+        assert "rpp_testing:" in output.getvalue()
         assert "rpp_control:" in output.getvalue()
 
     def test_registry_list_filters_entries_by_library(self):
         registry = {
             "PluginTypes": {
-                "rpp_common::Estimator2D": {
-                    "Library": "rpp_common",
-                    "Name": "Estimator2D",
+                "rpp_testing::DisturbanceGenerator2D": {
+                    "Library": "rpp_testing",
+                    "Name": "DisturbanceGenerator2D",
                     "SourceLanguage": "capnp",
                 },
                 "rpp_control::MotionController2D": {
@@ -286,7 +286,7 @@ interface SamplePluginType $Anot.plugin("SamplePluginType") {
             )
 
         assert "rpp_control::MotionController2D" in output.getvalue()
-        assert "rpp_common::Estimator2D" not in output.getvalue()
+        assert "rpp_testing::DisturbanceGenerator2D" not in output.getvalue()
 
     @pytest.mark.parametrize("type_option", [[], ["--type"]])
     def test_registry_list_selects_plugins_by_default_and_types_with_flag(self, type_option):

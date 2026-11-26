@@ -27,3 +27,6 @@ version = {attr = "rpp_cli.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["rpp_cli", "rpp_cli.*"]
+
+[tool.setuptools.package-data]
+rpp_cli = ["completion.bash"]
