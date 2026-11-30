@@ -241,6 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
     ws_script_config_create_parser.add_argument("workspace")
     ws_script_config_create_parser.add_argument("script_name")
     ws_script_config_create_parser.add_argument("configuration_name")
+    ws_script_config_create_parser.add_argument(
+        "--namespace", default=None, help="namespace used while resolving component parameters")
     ws_script_config_create_parser.set_defaults(func=command_ws_script_config_create)
 
     ws_script_config_copy_parser = ws_script_config_subparsers.add_parser(
@@ -810,7 +812,7 @@ def _completion_kind(scope, action):
         if scope == ("ws", "script", "load-file"):
             return "script_source"
         return "plugin_source"
-    if dest in ("name", "component_name", "new_name", "new_configuration_name", "plugin_id", "jobs"):
+    if dest in ("name", "component_name", "new_name", "new_configuration_name", "plugin_id", "jobs", "namespace"):
         return "new"
     if dest == "help":
         return "flag"
