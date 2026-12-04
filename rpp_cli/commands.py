@@ -490,7 +490,9 @@ def command_test(args):
 
 
 def command_init_home(args) -> None:
-    use_ros2_compilation = os.environ.get("RPP_USE_ROS2_COMPILATION", None)
+    use_ros2_compilation = os.environ.get(
+        "USE_ROS2_COMPILATION", os.environ.get("RPP_USE_ROS2_COMPILATION")
+    )
     if use_ros2_compilation is not None:
         print(f"Setting USE_ROS2_COMPILATION to '{use_ros2_compilation}'"
               f" from environment variable RPP_USE_ROS2_COMPILATION")
