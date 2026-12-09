@@ -618,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
   register <library-path> [--link] [--jobs N] [--build-type PROFILE]
   create <library-name> [--path <directory>]
   unregister <library-name>
-  refresh <library-name> [--jobs N] [--build-type PROFILE]
+  refresh <library-name> [<library-name> ...] [--jobs N] [--build-type PROFILE]
   info <library-name>
   list
 
@@ -721,7 +721,7 @@ def build_library_parser(scoped=False):
         create.add_argument("--path")
         for name, target in (("register", "lib_path"), ("refresh", "library")):
             action = actions.add_parser(name)
-            action.add_argument(target)
+            action.add_argument(target, nargs="+" if name == "refresh" else None)
             action.add_argument("--jobs", "-j", type=_positive_jobs, default=None)
             action.add_argument("--build-type", type=_build_type, choices=BUILD_TYPES, default=None)
             if name == "register":

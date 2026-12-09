@@ -233,15 +233,16 @@ def command_registry_migrate(args, library_manager=None) -> int:
 
 
 def command_library_refresh(args, library_manager=None) -> int:
-    library = args.library
+    libraries = [args.library] if isinstance(args.library, str) else args.library
     manager = _get_library_manager(library_manager)
-    library_path = manager.get_library_path(library)
-    if library_path is None:
-        logger.error("Library '%s' does not exist.", library)
-        return 1
+    for library in libraries:
+        if manager.get_library_path(library) is None:
+            logger.error("Library '%s' does not exist.", library)
+            return 1
 
     options = {key: getattr(args, key) for key in ("jobs", "build_type") if getattr(args, key, None) is not None}
-    manager.refresh_plugin_library(library, **options)
+    for library in libraries:
+        manager.refresh_plugin_library(library, **options)
     logger.info("Library refresh completed.")
     return 0
 
@@ -430,7 +431,10 @@ def command_library_info_plugin_type(args, library_manager=None) -> None:
 def _parse_library_build_options(tokens, *, register):
     from .parsers import build_library_parser
     parsed = build_library_parser().parse_args(["register" if register else "refresh", *tokens])
-    parsed.target = parsed.lib_path if register else parsed.library
+    if register:
+        parsed.target = parsed.lib_path
+    else:
+        parsed.target = parsed.library[0] if len(parsed.library) == 1 else parsed.library
     return parsed
 
 

@@ -6,8 +6,12 @@ Register or refresh a library using parallel plugin compilation:
 
 ```bash
 rpp library register /path/to/library --link --jobs 4 --build-type OptimizedRelease
-rpp library refresh my_library -j 4 --build-type ReleaseWithSymbols
+rpp library refresh rpp_control rpp_localization -j 4 --build-type ReleaseWithSymbols
 ```
+
+Pass one or more names to `refresh`. The command checks that each library exists,
+then refreshes them in the order given and stops on the first failure. The same
+`--jobs` and `--build-type` options apply to each library.
 
 `--jobs` must be a positive integer and defaults to 4. Schemas are prepared in
 Cap'n Proto dependency order, then C++ type interfaces compile in parallel using

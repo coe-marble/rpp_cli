@@ -234,6 +234,9 @@ def _values(kind, prefix, context, metadata):
                 for category in ("Plugins", "PluginTypes")
                 for name, info in metadata.entries(category, registry).items()})
         result = list(metadata.libraries())
+        if scope == ("library", "refresh"):
+            selected = values.get("library") or []
+            return [name for name in result if name not in selected]
         if scope == ("registry", "list"):
             category = "PluginTypes" if values.get("plugin_types") else "Plugins"
             result += [info.get("Library", name.partition("::")[0])

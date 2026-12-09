@@ -119,6 +119,7 @@ def test_every_public_command_and_option_has_completion_from_its_parser(catalog)
     ("rpp library ", {"register", "create", "refresh", "unregister", "info", "list"}),
     ("rpp library demo ", {"register", "refresh", "unregister", "list", "info"}),
     ("rpp library refresh ", {"demo", "external", "available"}),
+    ("rpp library refresh demo ", {"external", "available"}),
     ("rpp library unregister ", {"demo", "external", "available"}),
     ("rpp library info ", {"demo", "external", "available"}),
     ("rpp library refresh demo --build-type ", set(BUILD_TYPES)),

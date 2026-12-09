@@ -35,7 +35,7 @@ def test_refresh_forwards_jobs_and_canonical_symbol_profile(tmp_path):
     [], ["examples", "--jobs", "0"], ["examples", "-j", "-1"],
     ["examples", "--jobs", "two"], ["examples", "--jobs", "1.5"], ["examples", "--jobs"],
     ["examples", "--build-type", "Unknown"], ["examples", "--build-type"],
-    ["examples", "--unknown"], ["one", "two"],
+    ["examples", "--unknown"],
 ])
 def test_invalid_build_options_do_not_initialize_registry(operation, arguments, monkeypatch, capsys):
     factory = Mock()
