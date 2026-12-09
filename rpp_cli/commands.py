@@ -1005,7 +1005,7 @@ def command_ws_script_config_create(args) -> int:
     workspace, script = _workspace_script_from_args(args)
     options = {}
     if getattr(args, "namespace", None) is not None:
-        options["parameter_context"] = {"namespace": args.namespace}
+        options["script_parameters"] = {"namespace": args.namespace}
     workspace.create_script_configuration(script, args.configuration_name, **options)
     print(f"Created configuration '{args.configuration_name}' for {script.path}")
     return 0
