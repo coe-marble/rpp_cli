@@ -219,11 +219,14 @@ def command_registry_migrate(args, library_manager=None) -> int:
             skip_layout_check=True, source_libraries=False)
         plan = plan_registry_migration(manager)
         print(f"Target registrator version: {plan.target_version}")
-        print("Migration order: " + " -> ".join(plan.libraries))
+        print("Migration order: " + " -> ".join(plan.libraries), flush=True)
         if args.dry_run:
             return 0
         backup = migrate_registry(
-            manager, restore_on_error=not getattr(args, "no_restore", False))
+            manager,
+            progress=lambda message: logger.info(message, extra={"rpp_color": "yellow"}),
+            restore_on_error=not getattr(args, "no_restore", False),
+        )
     except Exception as error:
         print(f"Registry migration failed: {error}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)

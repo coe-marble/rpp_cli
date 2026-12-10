@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -42,10 +42,14 @@ def test_migration_passes_restore_option(monkeypatch, capsys, options, restore_o
     monkeypatch.setattr(migration, "plan_registry_migration", Mock(return_value=SimpleNamespace(
         target_version="0.2.0", libraries=("rpp_common",))))
     migrate = Mock(return_value="/backup/home")
+    log_progress = Mock()
     monkeypatch.setattr(migration, "migrate_registry", migrate)
+    monkeypatch.setattr(commands.logger, "info", log_progress)
     args = cli.build_parser().parse_args(["registry", "migrate", *options])
 
     assert commands.command_registry_migrate(args, library_manager=manager) == 0
 
-    migrate.assert_called_once_with(manager, restore_on_error=restore_on_error)
+    migrate.assert_called_once_with(manager, progress=ANY, restore_on_error=restore_on_error)
+    migrate.call_args.kwargs["progress"]("[1/1] Starting rpp_common")
+    log_progress.assert_called_once_with("[1/1] Starting rpp_common", extra={"rpp_color": "yellow"})
     assert "Backup retained at: /backup/home" in capsys.readouterr().out
