@@ -8,9 +8,9 @@ dynamic = ["version"]
 description = "RPP command line interface"
 requires-python = ">=3.10"
 dependencies = [
-    "rpp-plugin-registrator>=0.2,<0.3",
+    "rpp-plugin-registrator>=0.2,<0.4",
     "rpp-orchestrator>=0.2,<0.3",
-    "rpp-py>=0.2,<0.3",
+    "rpp-py>=0.2,<0.4",
 ]
 
 [project.optional-dependencies]
