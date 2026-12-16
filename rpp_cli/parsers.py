@@ -615,10 +615,10 @@ def build_parser() -> argparse.ArgumentParser:
             "{register,create,unregister,refresh,info,list,<library>} ..."
         ),
         epilog="""Commands:
-  register <library-path> [--link] [--jobs N] [--build-type PROFILE]
+  register <library-path> [--link] [--override] [--jobs N] [--build-type PROFILE]
   create <library-name> [--path <directory>]
   unregister <library-name>
-  refresh <library-name> [<library-name> ...] [--jobs N] [--build-type PROFILE]
+  refresh <library-name> [<library-name> ...] [--override] [--jobs N] [--build-type PROFILE]
   info <library-name>
   list
 
@@ -724,6 +724,8 @@ def build_library_parser(scoped=False):
             action.add_argument(target, nargs="+" if name == "refresh" else None)
             action.add_argument("--jobs", "-j", type=_positive_jobs, default=None)
             action.add_argument("--build-type", type=_build_type, choices=BUILD_TYPES, default=None)
+            action.add_argument("--override", action="store_true",
+                                help="rebuild even if both registration versions already match")
             if name == "register":
                 action.add_argument("--link", action="store_true")
         for name, target in (("unregister", "lib_name"), ("info", "library")):

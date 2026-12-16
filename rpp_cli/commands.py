@@ -125,6 +125,8 @@ def command_library_register(args, library_manager=None) -> int:
 
         link_register = bool(getattr(args, "link", False))
         options = {key: getattr(args, key) for key in ("jobs", "build_type") if getattr(args, key, None) is not None}
+        if getattr(args, "override", False):
+            options["override"] = True
         registered_path = manager.register_plugin_library(str(lib_path), link_register=link_register, **options)
         if link_register:
             print(f"Linked library: {registered_path}")
@@ -244,6 +246,8 @@ def command_library_refresh(args, library_manager=None) -> int:
             return 1
 
     options = {key: getattr(args, key) for key in ("jobs", "build_type") if getattr(args, key, None) is not None}
+    if not getattr(args, "override", False):
+        options["skip_current"] = True
     for library in libraries:
         manager.refresh_plugin_library(library, **options)
     logger.info("Library refresh completed.")

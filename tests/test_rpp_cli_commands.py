@@ -625,7 +625,7 @@ class TestLibraryCommands(BaseRegistratorTests):
             self.reg.command_library(args, library_manager=manager)
 
             manager.get_library_path.assert_called_once_with("data_driven_lib")
-            manager.refresh_plugin_library.assert_called_once_with("data_driven_lib")
+            manager.refresh_plugin_library.assert_called_once_with("data_driven_lib", skip_current=True)
 
     def test_library_refreshes_multiple_libraries_with_shared_options(self):
         manager = mock.Mock()
@@ -636,8 +636,8 @@ class TestLibraryCommands(BaseRegistratorTests):
 
         assert self.reg.command_library(args, library_manager=manager) == 0
         assert manager.refresh_plugin_library.call_args_list == [
-            mock.call("rpp_control", jobs=2, build_type="Debug"),
-            mock.call("rpp_localization", jobs=2, build_type="Debug"),
+            mock.call("rpp_control", jobs=2, build_type="Debug", skip_current=True),
+            mock.call("rpp_localization", jobs=2, build_type="Debug", skip_current=True),
         ]
 
     def test_missing_library_in_batch_prevents_any_refresh(self):

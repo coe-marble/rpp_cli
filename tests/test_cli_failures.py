@@ -40,7 +40,7 @@ def test_library_refresh_failure_is_logged_without_a_traceback(
         expected = f"\033[31m{expected}\033[0m"
     assert output.err == expected + "\n"
     assert "Library refresh completed" not in output.out
-    manager.refresh_plugin_library.assert_called_once_with("rpp_control")
+    manager.refresh_plugin_library.assert_called_once_with("rpp_control", skip_current=True)
 
 
 @pytest.mark.parametrize("arguments", [

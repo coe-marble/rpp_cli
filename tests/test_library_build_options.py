@@ -27,7 +27,23 @@ def test_refresh_forwards_jobs_and_canonical_symbol_profile(tmp_path):
     args = SimpleNamespace(library_args=["refresh", "examples", "-j", "2",
                                         "--build-type", "ReleaseWithSymbols"])
     assert commands.command_library(args, library_manager=manager) == 0
-    manager.refresh_plugin_library.assert_called_once_with("examples", jobs=2, build_type="RelWithDebInfo")
+    manager.refresh_plugin_library.assert_called_once_with(
+        "examples", jobs=2, build_type="RelWithDebInfo", skip_current=True
+    )
+
+
+def test_override_forces_registration_and_refresh(tmp_path):
+    manager = Mock()
+    manager.get_library_path.return_value = str(tmp_path)
+    manager.register_plugin_library.return_value = str(tmp_path)
+
+    register_args = SimpleNamespace(library_args=["register", str(tmp_path), "--link", "--override"])
+    refresh_args = SimpleNamespace(library_args=["refresh", "examples", "--override"])
+
+    assert commands.command_library(register_args, library_manager=manager) == 0
+    assert commands.command_library(refresh_args, library_manager=manager) == 0
+    manager.register_plugin_library.assert_called_once_with(str(tmp_path.resolve()), link_register=True, override=True)
+    manager.refresh_plugin_library.assert_called_once_with("examples")
 
 
 @pytest.mark.parametrize("operation", ["register", "refresh"])
